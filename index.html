@@ -82,6 +82,8 @@ const PROGRAM = [
   { id:"bss", name:"Bulgarian split squat", tag:"Max strength · per leg", sets:3, reps:6, unit:"kg", step:1, inc:2, rest:120, cue:"Total dumbbell weight. Knee tracks over the 2nd toe, hips level." },
   { id:"hpc", name:"Hang power clean", tag:"Explosive", sets:5, reps:3, unit:"kg", step:2.5, inc:2.5, rest:120, cue:"Maximal speed. If the bar slows or form breaks, keep the weight." },
   { id:"splank", name:"Side plank + hip abduction", tag:"Isometric · per side", sets:3, reps:1, unit:"s", step:5, inc:5, max:60, rest:60, sides:true, cue:"Top leg lifted. Straight line ear-hip-ankle. Log each side: a gap over 10-15% is worth showing the physio." },
+  { id:"hipab", name:"Standing hip abduction, cable or band", tag:"Strength · per side", sets:3, reps:10, unit:"kg", step:1, inc:1, rest:60, cue:"Stand tall, no hip hike or lean. Slow 2 s back. Glute med is the ITBS target. Physio OK first." },
+  { id:"stepdn", name:"Lateral step-down", tag:"Control · per leg", sets:3, reps:8, unit:"kg", step:1, inc:2, rest:60, cue:"From a 15-20 cm step, heel taps the floor. Knee over the 2nd toe, pelvis level. Start bodyweight (0 kg)." },
   { id:"calf", name:"Single-leg calf raise, bent knee", tag:"Strength + isometric · per leg", sets:3, reps:8, unit:"kg", step:1, inc:2, rest:60, cue:"Knee bent ~30°. 3 s hold at the top. Weight in the hand." },
 ];
 const MOBILITY = ["Hip 90/90, 1 min", "Ankle to wall, 1 min per side", "Thoracic rotation, 10 per side"];
@@ -92,6 +94,7 @@ let settings = LS.get("settings", { key:"", athlete:"0" });
 let history = LS.get("history", []);          // finished sessions
 let queue = LS.get("queue", []);              // sessions waiting for upload
 let cur = LS.get("current", null);            // session in progress
+[cur, ...queue].filter(Boolean).forEach((s) => PROGRAM.forEach((p) => { s.ex[p.id] ??= { load:null, done:0, rpe:null }; })); // sessions started before an exercise was added
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls, txt, parent) => { const n = document.createElement(tag); if (cls) n.className = cls; if (txt !== undefined && txt !== null) n.textContent = txt; if (parent) parent.appendChild(n); return n; };
 const toast = (t) => { const e = $("#toast"); e.textContent = t; e.classList.add("show"); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove("show"), 2600); };
@@ -425,61 +428,10 @@ const REC_TIPS = [
 let recChecks = LS.get("recChecks", {});
 const HABITS = ["8 h in bed", "Protein 4+ doses", "10 min mobility", "No caffeine after 14:00", "No screens 30 min before bed"];
 
-// ---------- volleyball category: easy / normal / hard ----------
-// Writes vb:<category> and RPE to the session in Intervals.icu. The vault (analyze.ps1) reads the tag and takes
-// the watch data above Zone 1. Without a watch recording it also sets the template load. Templates: coach_rules.json.
-const VB = {
-  easy:{ label:"Easy", sub:"like Mon 9 Nov", rpe:4, load:89 },
-  normal:{ label:"Normal", sub:"usual training", rpe:6, load:133 },     // RPE x 120 min x 0.185 (coach_rules.json srpe_factor)
-  hard:{ label:"Hard", sub:"match pace, many jumps", rpe:8, load:178 },
-};
-let vbRated = LS.get("vbRated", {});       // { "2026-11-09": { cat:"easy", sent:true } }
-function vbDay() {
-  const now = new Date();
-  for (let i = 0; i <= 2; i++) {
-    const d = new Date(now); d.setDate(d.getDate() - i);
-    if ([1,4].includes(d.getDay())) { if (i === 0 && now.getHours() < 21) continue; return isoDay(d); }
-  }
-  return null;
-}
-async function sendVb() {
-  let n = 0;
-  if (!settings.key || !navigator.onLine) return n;
-  for (const [ds, r0] of Object.entries(vbRated)) {
-    if (r0.sent) continue;
-    try {
-      const r = await fetch(`https://intervals.icu/api/v1/athlete/${settings.athlete}/activities?oldest=${ds}&newest=${ds}`, { headers:{ Authorization:auth() } });
-      const a = (await r.json()).find((x) => /volley/i.test(x.name || "") || /volley/i.test(x.type || ""));
-      if (!a) continue;                       // not synced yet: stays pending
-      const v = VB[r0.cat];
-      const desc = `${(a.description || "").replace(/\n?vb:(easy|normal|hard)\b/g, "").trim()}\nvb:${r0.cat}`.trim();
-      const body = { icu_rpe:v.rpe, description:desc };
-      if (!a.average_heartrate) body.icu_training_load = v.load;
-      const p = await fetch(`https://intervals.icu/api/v1/activity/${a.id}`, { method:"PUT", headers:{ Authorization:auth(), "Content-Type":"application/json" }, body:JSON.stringify(body) });
-      if (!p.ok) throw new Error(p.status);
-      r0.sent = true; LS.set("vbRated", vbRated); n++;
-    } catch(e) { break; }
-  }
-  return n;
-}
-function vbCard(app) {
-  const ds = vbDay(); if (!ds) return;
-  const c = el("div", "card", null, app);
-  const top = el("div", "row", null, c);
-  el("div", "tag", `Volleyball · ${new Date(ds + "T12:00").toLocaleDateString(undefined, { weekday:"short", day:"numeric", month:"short" })}`, top);
-  const cur = vbRated[ds];
-  el("span", "badge" + (cur && cur.sent ? " up" : ""), cur ? (cur.sent ? "In Intervals" : "Waiting for the session") : "How was it?", top);
-  const g = el("div", "vb", null, c);
-  Object.entries(VB).forEach(([k, v]) => {
-    const b = el("button", cur && cur.cat === k ? "on" : "", v.label, g); el("small", null, v.sub, b);
-    b.onclick = async () => { vbRated[ds] = { cat:k, sent:false }; LS.set("vbRated", vbRated); render(); await sendVb(); toast(vbRated[ds].sent ? `${v.label} saved to Intervals.icu` : "Saved. Sent when the session is in Intervals.icu."); render(); };
-  });
-  el("div", "cue", "Only time above Zone 1 counts as work, so pauses don't inflate calories. Without the watch, the category sets the load.", c);
-}
-
 // ---------- readiness: the same rules as the vault (coach_rules.json -> readiness, analyze.ps1). Change both. ----------
 // HRV on the 7-day mean of ln(HRV) against the 60-day normal range (mean +- 0.5 SD); resting HR, sleep, form, last feel.
-const RR = { w:{ hrv:30, rhr:15, sleep:25, load:20, feel:10 }, swc:0.5, hrvPts:40, rhrPts:40, sleepFull:7.5, sleepZero:4.5, tsbFull:-10, tsbZero:-35,
+// w: the vault's weights without Body Battery (60), see coach_rules.json
+const RR = { w:{ hrv:15, rhr:7, sleep:7, load:8, feel:3 }, swc:0.5, hrvPts:40, rhrPts:40, sleepFull:7.5, sleepZero:4.5, tsbFull:-10, tsbZero:-35,
   feel:{ 1:100, 2:100, 3:85, 4:55, 5:25 }, kneeCap:3, kneeScore:30,
   bands:[[75, "good", "Go", "Train as planned."], [55, "warn", "Careful", "Do the session at the slow end of the pace band. If HR runs above the band in the first rep, make it easy."], [0, "bad", "Back off", "Easy 30-40 min or rest. Move quality to another day."]] };
 const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
@@ -505,7 +457,7 @@ function readinessFor(ds, well, acts) {
   const prev = acts.filter((a) => { const d = a.start_date_local.slice(0, 10); return d < ds && d >= addD(ds, -2) && a.feel; }).pop();
   if (prev) { parts.feel = { score:RR.feel[prev.feel] ?? 85 }; if (prev.feel >= 4) why.push("your last session felt poor"); }
   let ws = 0, t = 0; Object.entries(parts).forEach(([k, p]) => { ws += RR.w[k]; t += RR.w[k] * Math.round(p.score); });
-  if (ws < 30) return null;
+  if (ws < 15) return null;   // weights sum to 40 without Body Battery
   let score = Math.round(t / ws);
   const knee = acts.filter((a) => a.start_date_local.slice(0, 10) >= addD(ds, -1)).map((a) => ((a.description || "").match(/knee:(\d+)/) || [])[1]).filter(Boolean).map(Number);
   if (knee.length && Math.max(...knee) >= RR.kneeCap) { score = Math.min(score, RR.kneeScore); why.push(`knee pain ${Math.max(...knee)}/10`); }
@@ -530,18 +482,6 @@ async function putActivity(a, body) {
   Object.assign(a, body);
 }
 const tagged = (desc, key, val) => `${(desc || "").replace(new RegExp(`\\n?${key}:(\\{[^}]*\\}|[\\d.,]+)`, "g"), "").trim()}${val === null ? "" : `\n${key}:${val}`}`.trim();
-
-// Optional knee score: only when something hurt (athlete 2026-11-05: no daily knee input). Written as knee:N on the activity.
-function kneeCard(app, H) {
-  const a = H.acts.filter((x) => (/Run/.test(x.type) || /volley/i.test(x.name || "")) && x.start_date_local.slice(0, 10) >= addD(isoDay(), -1)).pop();
-  if (!a) return;
-  const m = (a.description || "").match(/knee:(\d+)/);
-  const d = el("details", "card", null, app); if (m) d.open = true;
-  el("summary", "tag", m ? `Knee after ${a.name}: ${m[1]}/10` : `Knee hurt after ${a.name}? Only if yes`, d);
-  const g = el("div", "quick", null, d);
-  [0,1,2,3,4,5,6,7,8].forEach((n) => { const c = el("button", "chip" + (m && Number(m[1]) === n ? " on" : ""), n ? String(n) : "No pain", g); c.onclick = async () => { try { await putActivity(a, { description:tagged(a.description, "knee", n || null) }); toast(n ? `Knee ${n}/10 saved` : "Cleared"); } catch(e) { toast("Not saved. Online?"); } render(); }; });
-  el("div", "cue", "3/10 or more makes the vault hold load and caps readiness. Pain that comes back: see the physio.", d);
-}
 
 // Long run fuelling and sweat: fuel:{carbs,before,after,fluid,gut} on the run. The vault turns it into g/h and L/h.
 function fuelCard(app, H) {
@@ -639,13 +579,12 @@ function rulesCard(app) {
   const d = el("details", "card", null, app); el("summary", "tag", "How it works · rules of the game", d);
   const part = (t, items) => { el("div", "cue", t, d).style.cssText = "margin-top:10px;font-weight:650"; items.forEach((x) => el("div", "it", x, d)); };
   part("Every morning, before breakfast", ["Wear the watch at night so HRV and sleep are there.", "Open Today. Answer the Morning check: muscles, fatigue, mood.", "Read the score and the plan. Go: train as planned. Careful: easy end of the pace band. Back off: easy 30-40 min or rest."]);
-  part("After training", ["Volleyball (Mon, Thu): rate it Easy, Normal or Hard. Without a watch it counts as Easy. Tell Claude if you did not go.", "Run: add the knee score only if something hurt. No tap means 0.", "Run of 60 min or more: fill the fuel log (carbs, weight before and after)."]);
+  part("After training", ["When you ask Claude to sync: give the volleyball rating (easy, normal or hard, or that you did not go) and your knee score for each session.","Run of 60 min or more: fill the fuel log (carbs, weight before and after)."]);
   part("Every week", ["Monday before volleyball: jump test, best of 3. Weigh in once in Fuel.", "Tuesday Gym A, Saturday Gym B: open Gym, finish, RPE on each lift. It uploads by itself.", "Sunday: tell Claude \"plan next week\", then sync the vault."]);
   part("Rules that do not bend", ["Knee above 2/10: no extra load next week.", "Never run more than 110% of your longest run of the last 30 days."]);
 }
 
 async function home(app) {
-  if (!home.sent) { home.sent = true; sendVb().then((n) => { if (n && tab === "home") render(); }); }
   const my = home.tok = (home.tok || 0) + 1;
   const ds = isoDay(); const type = await dayType(ds);
   let H = null; if (settings.key && navigator.onLine) { try { H = await loadHome(ds); } catch(e) { H = null; } }
@@ -674,7 +613,7 @@ async function home(app) {
         [["Sleep", p.sleep ? `${p.sleep.h.toFixed(1)} h` : "–", p.sleep && p.sleep.ss ? `score ${p.sleep.ss}` : ""], ["HRV 7 d", p.hrv ? p.hrv.avg7 : "–", p.hrv ? `range ${p.hrv.lo}-${p.hrv.hi}` : ""],
          ["Rest HR", p.rhr ? p.rhr.value : "–", p.rhr ? `usual ${p.rhr.usual}` : ""], ["Form", p.load ? p.load.tsb : "–", "CTL − ATL"]].forEach(([n, v, s]) => { const m = el("div", "mac", null, g); el("div", "t", n, m); el("div", "v", String(v), m); el("div", "t", s, m); });
       }
-      el("div", "cue", vault != null ? "Score from the vault sync. Same rules on the phone and in Obsidian." : "Calculated on the phone with the vault's rules (the vault hasn't synced today).", dc);
+      el("div", "cue", vault != null ? "Score right now from the last vault sync: Body Battery, HRV, sleep and the 7-day overload check. Sync again to update it." : "Rough phone estimate without Body Battery or the overload check (the vault hasn't synced today).", dc);
     }
   }
 
@@ -682,7 +621,7 @@ async function home(app) {
   const pc = el("div", "card list", null, app); el("div", "tag", "Plan today", pc);
   const wd = new Date().getDay(), items = [];
   (H ? H.ev.filter((e) => e.category === "WORKOUT") : []).forEach((e) => items.push([e.name, ((e.description || "").split("\n\n")[0] || "").slice(0, 160)]));
-  if ([1, 4].includes(wd)) items.push(["Volleyball 20-22", "10 min hip activation first. Rate it here afterwards."]);
+  if ([1, 4].includes(wd)) items.push(["Volleyball 20-22", "10 min hip activation first. Rate it to Claude at the next sync."]);
   const gymV = wd === 2 ? "A" : wd === 6 ? "B" : null;
   if (gymV) items.push([`Gym ${gymV}${gymV === "B" ? " (light)" : ""}`, gymV === "A" ? "Heavy: drives progression. After the run, 6 h apart if you can." : "One set fewer, 90% of A."]);
   if (!items.length) items.push(H ? ["Rest", "Walk 20-30 min, 10 min mobility, bank sleep."] : ["Workouts not loaded", "They come from the Intervals.icu calendar: go online or check the watch."]);
@@ -690,8 +629,7 @@ async function home(app) {
   if (gymV) { const b = el("button", "btn", `Start Gym ${gymV}`, pc); b.style.cssText = "width:100%;margin-top:10px"; b.onclick = () => { if (!cur || !PROGRAM.some((p) => cur.ex[p.id].done > 0)) { cur = newSession(gymV); save(); } tab = "today"; render(); }; }
 
   rulesCard(app);
-  vbCard(app);
-  if (H) { kneeCard(app, H); fuelCard(app, H); jumpCard(app, H, ds); }
+  if (H) { fuelCard(app, H); jumpCard(app, H, ds); }
 
   const td = el("div", "card list", null, app); el("div", "tag", `Today · ${DAYTYPES[type].label}`, td);
   REC_DAY[type].forEach((x) => el("div", "it", x, td));
@@ -713,7 +651,7 @@ async function home(app) {
 
 // ---------- upload ----------
 const auth = () => "Basic " + btoa("API_KEY:" + settings.key);
-const ABBR = { tbdl:"Trap-bar DL", bss:"Bulgarian SS", hpc:"Hang power clean", splank:"Side plank", calf:"SL calf raise" };
+const ABBR = { tbdl:"Trap-bar DL", bss:"Bulgarian SS", hpc:"Hang power clean", splank:"Side plank", calf:"SL calf raise", hipab:"Hip abduction", stepdn:"Step-down" };
 function describe(s) {
   const lines = PROGRAM.filter((p) => s.ex[p.id].done > 0).map((p) => { const r = s.ex[p.id]; return p.unit === "s" ? `${ABBR[p.id]}: ${r.done}x${p.sides && r.loadL != null ? `${r.loadL}s L / ${r.loadR}s R` : `${r.load}s/side`}${r.rpe ? ` RPE ${r.rpe}` : ""}` : `${ABBR[p.id]}: ${r.done}x${p.reps} @ ${r.load} kg${r.rpe ? ` RPE ${r.rpe}` : ""}`; });
   const data = { v:1, session:s.v || "A", mob:s.mob.length, ex:Object.fromEntries(PROGRAM.map((p) => [p.id, { load:s.ex[p.id].load, sets:s.ex[p.id].done, of:setsOf(p, s), reps:p.reps, unit:p.unit, rpe:s.ex[p.id].rpe, ...(p.sides ? { loadL:s.ex[p.id].loadL ?? null, loadR:s.ex[p.id].loadR ?? null } : {}) }])) };
